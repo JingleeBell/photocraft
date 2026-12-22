@@ -41,6 +41,8 @@ pub struct PhotocraftMcp {
     backend: Arc<Backend>,
     tool_router: ToolRouter<Self>,
     last_headless_catalog: Arc<AtomicBool>,
+    images: Option<crate::codex::CodexImages>,
+    studio: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -284,6 +286,22 @@ pub struct ScreenshotParams {
     /// Omit or pass zero to keep the original size.
     #[serde(default)]
     pub max_side: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GenerateParams {
+    /// What the image should show.
+    pub prompt: String,
+    /// square (default) | landscape | portrait
+    #[serde(default)]
+    pub aspect: Option<String>,
+    /// Name of the new layer.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Document index (default: the active document).
+    #[serde(default)]
+    pub index: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -700,6 +718,8 @@ impl PhotocraftMcp {
         if matches!(&backend, Backend::Headless(_)) {
             tool_router.map.retain(|name, _| !name.starts_with("ui_") && name != "control_call");
         }
+        // Offered only when the person asks for it: it runs a program outside the automation folders.
+        tool_router.map.remove(IMAGE_TOOL);
         for route in tool_router.map.values_mut() {
             let mut schema = (*route.attr.input_schema).clone();
             if route.attr.name == "doc_export" {
@@ -713,7 +733,28 @@ impl PhotocraftMcp {
             strict_schema(&mut schema);
             route.attr.input_schema = Arc::new(schema);
         }
-        PhotocraftMcp { backend: Arc::new(backend), tool_router, last_headless_catalog: Arc::default() }
+        PhotocraftMcp { backend: Arc::new(backend), tool_router, last_headless_catalog: Arc::default(), images: None, studio: false }
+    }
+
+    /// Offer `image_generate`, run by the person's own Codex CLI. Headless sessions only.
+    pub fn with_images(mut self, images: crate::codex::CodexImages) -> Self {
+        if matches!(&*self.backend, Backend::Headless(_))
+            && let Some(mut route) = Self::tool_router().map.remove(IMAGE_TOOL)
+        {
+            let mut schema = (*route.attr.input_schema).clone();
+            strict_schema(&mut schema);
+            route.attr.input_schema = Arc::new(schema);
+            self.tool_router.map.insert(IMAGE_TOOL.into(), route);
+            self.images = Some(images);
+        }
+        self
+    }
+
+    /// The short catalog for design work: fewer tools, and `command_list` must be narrowed.
+    pub fn studio(mut self) -> Self {
+        self.tool_router.map.retain(|name, _| STUDIO_TOOLS.contains(&name.as_ref()));
+        self.studio = true;
+        self
     }
 
     /// Serve MCP over stdin/stdout until the client disconnects.
@@ -870,6 +911,23 @@ fn downscale_png(png: &[u8], max_side: u32) -> Result<Option<Vec<u8>>, Automatio
 // Tools
 // ---------------------------------------------------------------------------
 
+const IMAGE_TOOL: &str = "image_generate";
+
+const STUDIO_TOOLS: &[&str] = &[
+    "agent_folders",
+    "doc_new",
+    "doc_open",
+    "doc_place",
+    "doc_inspect",
+    "doc_save",
+    "doc_export",
+    "render_preview",
+    IMAGE_TOOL,
+    "command_list",
+    "command_run",
+    "command_batch",
+];
+
 #[tool_router]
 impl PhotocraftMcp {
     #[tool(description = "List open documents (index, name, size, dirty) and the active index.")]
@@ -1012,6 +1070,44 @@ impl PhotocraftMcp {
         self.headless_op(move |h| h.import_data_sets(index, &path, &opts)).await.map_or_else(|| Ok(disabled_tool(HEADLESS_FILE_TOOL_ERROR.into())), to_result)
     }
 
+    #[tool(
+        description = "Generate an image with the person's ChatGPT plan (through their Codex CLI) and add it to the document as a generative layer that keeps the prompt. Takes up to a few minutes and uses their plan's limits, so write one complete prompt. Open or create a document first, then check the result with render_preview."
+    )]
+    async fn image_generate(&self, Parameters(p): Parameters<GenerateParams>) -> Result<CallToolResult, McpError> {
+        let Some(images) = self.images.clone() else {
+            return Ok(disabled_tool("image generation is off: start the server with --image-provider chatgpt".into()));
+        };
+        let prompt = p.prompt.trim().to_owned();
+        if prompt.is_empty() || prompt.len() > 8000 {
+            return Ok(invalid_parameters("`prompt` must be 1 to 8000 bytes"));
+        }
+        let size = match p.aspect.as_deref().unwrap_or("square") {
+            "square" => "1024x1024",
+            "landscape" => "1536x1024",
+            "portrait" => "1024x1536",
+            _ => return Ok(invalid_parameters("`aspect` must be square, landscape or portrait")),
+        };
+        let index = p.index;
+        // Before spending any of the person's limit.
+        match self.headless_op(move |h| h.check_document(index)).await {
+            Some(Ok(())) => {}
+            Some(Err(e)) => return to_result(Err(e)),
+            None => return Ok(no_backend()),
+        }
+        // Not under the session lock: other calls are served while the image is made.
+        let request = prompt.clone();
+        let bytes = match tokio::task::spawn_blocking(move || images.generate(&request, size)).await {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(e)) => return to_result(Err(e)),
+            Err(e) => return Ok(fail(e)),
+        };
+        let name = p.name.unwrap_or_else(|| prompt.chars().take(40).collect());
+        match self.headless_op(move |h| h.add_generated_image(index, &name, &prompt, bytes)).await {
+            Some(r) => to_result(r),
+            None => Ok(no_backend()),
+        }
+    }
+
     #[tool(description = "Create a new document (defaults: 1920x1080 RGB 8-bit white, 72 ppi).")]
     async fn doc_new(&self, Parameters(p): Parameters<NewParams>) -> Result<CallToolResult, McpError> {
         let mut params = serde_json::Map::new();
@@ -1143,7 +1239,10 @@ impl PhotocraftMcp {
         };
         let needle = p.filter.map(|f| f.to_lowercase());
         let enabled_only = p.enabled_only.unwrap_or(false);
-        let compact = p.compact.unwrap_or(false);
+        if self.studio && p.id.is_none() && needle.is_none() {
+            return Ok(invalid_parameters("give `filter` (e.g. \"blur\") or an exact `id`: the whole command list is too large to read"));
+        }
+        let compact = p.compact.unwrap_or(self.studio && p.id.is_none());
         let params = json!({});
         let items: Vec<Value> = into_command_rows(all)
             .into_iter()

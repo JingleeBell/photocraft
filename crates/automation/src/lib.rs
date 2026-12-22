@@ -23,6 +23,7 @@ pub mod app_dirs;
 pub mod args;
 pub mod bridge;
 pub mod budgets;
+pub mod codex;
 mod error_code;
 pub mod files;
 pub mod headless;

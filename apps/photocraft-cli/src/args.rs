@@ -333,6 +333,12 @@ pub(crate) struct McpArgs {
     /// fail (default: the app's When PhotoCraft Is Closed setting)
     #[arg(long, value_name = "launch|headless|error", value_parser = when_closed)]
     pub(crate) when_closed: Option<photocraft_engine::prefs::WhenAppClosed>,
+    /// Offer image_generate, using your ChatGPT plan through the Codex CLI
+    #[arg(long, value_name = "chatgpt", value_parser = ["chatgpt"], requires = "headless")]
+    pub(crate) image_provider: Option<String>,
+    /// Offer only the tools for design work
+    #[arg(long, requires = "headless")]
+    pub(crate) studio: bool,
     /// Bridge to the PhotoCraft app listening here instead of a headless engine; a bare port means
     /// 127.0.0.1:<PORT>
     #[arg(long, value_name = "127.0.0.1:PORT", env = "PHOTOCRAFT_CONTROL_PORT", value_parser = bridge)]

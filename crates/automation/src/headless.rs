@@ -328,6 +328,24 @@ impl Headless {
         })
     }
 
+    /// Put a model's image on the document as a generative layer that keeps `prompt`.
+    pub fn add_generated_image(&mut self, index: Option<usize>, name: &str, prompt: &str, bytes: Vec<u8>) -> Result<Value, AutomationError> {
+        self.on_doc(index, |this| {
+            this.sync_jobs();
+            let opts = json!({"smartObject": false, "fit": true, "frame": false});
+            file_cmds::place_bytes(&mut this.session, name, bytes, None, &opts)?;
+            let layer =
+                this.session.active().and_then(|d| d.active_layer).ok_or_else(|| AutomationError::Other("the generated image was not placed".into()))?;
+            photocraft_engine::generative_cmds::mark_generated(&mut this.session, layer, prompt)?;
+            Ok(json!({"layer": layer.0, "name": name}))
+        })
+    }
+
+    /// Whether `index` (or the active document) is there to place an image on.
+    pub fn check_document(&mut self, index: Option<usize>) -> Result<(), AutomationError> {
+        self.on_doc(index, |_| Ok(()))
+    }
+
     /// Replace a smart object's contents with a file from the read root: the capability-scoped
     /// `layer.smartObjects.replaceContents`, which takes an ambient `path` and is refused in
     /// automation (#8061). `params` is the command's own (`layer`, `fit`).

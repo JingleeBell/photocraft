@@ -108,7 +108,11 @@ pub(crate) fn mcp(a: &McpArgs, err: &mut dyn Write) -> Result {
             for d in h.drain_diagnostics() {
                 let _ = writeln!(err, "warning: {d}");
             }
-            PhotocraftMcp::with_headless(h)
+            let mut server = PhotocraftMcp::with_headless(h);
+            if a.image_provider.is_some() {
+                server = server.with_images(photocraft_automation::codex::CodexImages::from_env()?);
+            }
+            if a.studio { server.studio() } else { server }
         }
     };
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;

@@ -75,6 +75,18 @@ fn select_variation(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": layer.0, "index": index}))
 }
 
+/// Turns the pixel layer `layer`, holding a model's image, into a generative layer that
+/// remembers `prompt`. One undo step.
+pub fn mark_generated(s: &mut Session, layer: LayerId, prompt: &str) -> Result<()> {
+    check_unlocked(s, layer)?;
+    s.edit("AI Image", |doc, _| {
+        let l = doc.layer_mut(layer).ok_or(EngineError::NoLayer(layer))?;
+        let pixels = l.surface().cloned().ok_or_else(|| EngineError::Other("only a pixel layer can hold a generated image".into()))?;
+        l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new(prompt, vec![pixels])));
+        Ok(())
+    })
+}
+
 /// The generative layer's commands.
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {

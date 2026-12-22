@@ -146,6 +146,20 @@ usage errors (exit 2), reported on stderr before the server starts; stdout stays
 protocol messages. For `serve`, explicit credential flags require `--port` (or
 `PHOTOCRAFT_CONTROL_PORT`); stdio needs no control token.
 
+## Studio tools and ChatGPT images
+
+Two opt-in flags of `mcp --headless`:
+
+- `--studio` lists only the tools for design work, and `command_list` then needs `filter` or `id`.
+- `--image-provider chatgpt` adds `image_generate`: it runs your own Codex CLI (`codex login` with
+  your ChatGPT account first) and puts the result on the document as a generative layer. It uses
+  your plan's limits, never an API key. The prompt is sent to OpenAI, and Codex runs in a read-only
+  sandbox outside the automation folders, so turn it on only for agents you trust.
+
+```json
+{"mcpServers":{"photocraft":{"command":"photocraft-cli","args":["mcp","--headless","--studio","--image-provider","chatgpt","--automation-read-root","/work/project","--automation-write-root","/work/project"]}}}
+```
+
 ## Tools and resources
 
 - `command_list`: start with `{"compact": true}` for `{id, label, enabled}` rows, then
