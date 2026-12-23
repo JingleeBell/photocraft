@@ -38,7 +38,7 @@ impl CodexImages {
 
     /// `codex` on PATH (or `PHOTOCRAFT_CODEX_BIN`) and `CODEX_HOME` (or `~/.codex`).
     pub fn from_env() -> Result<Self, AutomationError> {
-        let program = std::env::var_os("PHOTOCRAFT_CODEX_BIN").map_or_else(|| PathBuf::from("codex"), PathBuf::from);
+        let program = std::env::var_os("PHOTOCRAFT_CODEX_BIN").map_or_else(default_program, PathBuf::from);
         let home = std::env::var_os("CODEX_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| PathBuf::from(h).join(".codex")))
@@ -99,6 +99,16 @@ impl CodexImages {
         let thread = events.thread.ok_or_else(|| AutomationError::Other("Codex did not report a thread id".into()))?;
         newest_image(&self.home.join("generated_images").join(thread))
     }
+}
+
+/// `codex`; on Windows the file on PATH, because npm installs `codex.cmd` and a bare name only
+/// finds `.exe` files.
+fn default_program() -> PathBuf {
+    let found = cfg!(windows)
+        .then(|| std::env::var_os("PATH"))
+        .flatten()
+        .and_then(|path| std::env::split_paths(&path).flat_map(|dir| ["codex.exe", "codex.cmd"].map(|n| dir.join(n))).find(|p| p.is_file()));
+    found.unwrap_or_else(|| PathBuf::from("codex"))
 }
 
 fn random_name() -> Result<String, AutomationError> {
